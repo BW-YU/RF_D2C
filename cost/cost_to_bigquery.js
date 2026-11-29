@@ -35,7 +35,7 @@ const MALLS = ["cloop", "sprint"];
 
 // ===== 원가 상수 (api/report.js와 동일) =====
 const LEDGER_TABLE = "mart.rf_cost_ledger"; // 찐원가 유효기간 원장(effective_from·item_name·cost)
-const COST_UPDATE_TABLE = "ops_input.cost_update"; // 원가표 갱신분. 원장에 없는 (품목, 적용 시작일) 단가를 보충한다(261002)
+const COST_UPDATE_TABLE = "ops_input.cost_update"; // 안효진 님 원가 파일(구매관리 앱) — 261129부터 우선 원천, 원장은 여기 없는 품목의 폴백
 const OV_SHIP = { 6: 2563, 12: 3237, 15: 3233, 20: 2905, 24: 3562 };
 const OV_ALIAS = { "사과": "오리지널", "헛개마카": "마카헛개", "샤인머스켓": "샤인머스캣", "샤머": "샤인머스캣", "화이트": "화이트발사믹" };
 // OV_OVERRIDE(맛별 고정 단가 4종)는 제거했다 — 4종 모두 원장에 실단가가 있고 고정값이 원가표 갱신을 덮었다(261002).
@@ -271,21 +271,23 @@ function addDaysStr(str, n) {
 // ===== 데이터 소스 =====
 // 찐원가 원장 로드 → item_name별 시점 단가 인덱스(오름차순 정렬 [{ef, cost}])
 async function readCostLedger(bq) {
-  // 원장은 8/31 수동 스냅샷이라 이후 원가표 갱신이 빠진다. 원장에 없는 (품목, 적용 시작일) 단가를 cost_update에서
-  //   보충한다 — 신규 SKU(슈퍼포커스가 그룹 평균 1,498원으로 잡히던 문제)와 기존 품목의 9월 갱신 모두(261002).
-  //   원장에 이미 있는 품목은 적용 시작일을 업로드한 달 1일 이후로 당긴다 — 9/16에 올라온 갱신분이 8/31 시작으로
-  //   적혀 있어도 8월(마감월)을 소급해 바꾸지 않는다(부문대표 261002 「9월 개시분은 9월에」). 신규 품목은 원래 날짜.
-  const sql = "SELECT CAST(effective_from AS STRING) AS ef, item_name, cost " +
-    "FROM `" + GCP_PROJECT + "." + LEDGER_TABLE + "` " +
-    "WHERE item_name IS NOT NULL AND cost IS NOT NULL AND cost > 0 " +
-    "UNION ALL " +
-    "SELECT CAST(IF(EXISTS(SELECT 1 FROM `" + GCP_PROJECT + "." + LEDGER_TABLE + "` k WHERE k.item_name = u.item_name), " +
-    "GREATEST(u.effective_from, DATE_TRUNC(DATE(u.uploaded_at, 'Asia/Seoul'), MONTH)), u.effective_from) AS STRING), " +
-    "u.item_name, CAST(u.unit_cost AS FLOAT64) " +
+  // 261129 오너 기준 「안효진 님 원가 파일(ops_input.cost_update)이 원장」 — 우선순위를 뒤집었다.
+  //   cost_update에 있는 품목은 cost_update 단가만 쓴다. rf_cost_ledger(8/31 1회 스냅샷)는 cost_update에 **없는 품목**의
+  //   과거 폴백으로만 남는다(애사비소다 페트·원더팝 페트·민차·스프린트 일부 등 60품목 — 등록·단종 확인 전까지).
+  //   업로드 달 1일 클램프는 유지한다 — 원장에 있던 품목의 갱신분이 마감월을 소급해 바꾸지 않게(부문대표 261002 「9월 개시분은 9월에」).
+  //   단 8/31 기준 업로드(적용 06-01~08-28, 원장과 같은 시점의 기준표)는 클램프하지 않는다 — 원장을 대체하는 과거 단가다.
+  const sql = "(SELECT CAST(IF(EXISTS(SELECT 1 FROM `" + GCP_PROJECT + "." + LEDGER_TABLE + "` k WHERE k.item_name = u.item_name) " +
+    "AND DATE(u.uploaded_at, 'Asia/Seoul') > DATE '2026-08-31', " +
+    "GREATEST(u.effective_from, DATE_TRUNC(DATE(u.uploaded_at, 'Asia/Seoul'), MONTH)), u.effective_from) AS STRING) AS ef, " +
+    "u.item_name, CAST(u.unit_cost AS FLOAT64) AS cost " +
     "FROM `" + GCP_PROJECT + "." + COST_UPDATE_TABLE + "` u " +
-    "WHERE u.item_name IS NOT NULL AND u.unit_cost > 0 AND NOT EXISTS " +
-    "(SELECT 1 FROM `" + GCP_PROJECT + "." + LEDGER_TABLE + "` l WHERE l.item_name = u.item_name AND l.effective_from = u.effective_from) " +
-    "QUALIFY ROW_NUMBER() OVER (PARTITION BY u.item_name, u.effective_from ORDER BY u.uploaded_at DESC) = 1";
+    "WHERE u.item_name IS NOT NULL AND u.unit_cost > 0 " +
+    "QUALIFY ROW_NUMBER() OVER (PARTITION BY u.item_name, u.effective_from ORDER BY u.uploaded_at DESC) = 1) " +
+    "UNION ALL " +
+    "(SELECT CAST(l.effective_from AS STRING), l.item_name, l.cost " +
+    "FROM `" + GCP_PROJECT + "." + LEDGER_TABLE + "` l " +
+    "WHERE l.item_name IS NOT NULL AND l.cost IS NOT NULL AND l.cost > 0 AND NOT EXISTS " +
+    "(SELECT 1 FROM `" + GCP_PROJECT + "." + COST_UPDATE_TABLE + "` c WHERE c.item_name = l.item_name AND c.unit_cost > 0))";
   const [rows] = await bq.query({ query: sql, location: BQ_LOCATION });
   const idx = new Map();
   rows.forEach(r => { const k = String(r.item_name); if (!idx.has(k)) idx.set(k, []); idx.get(k).push({ ef: String(r.ef), cost: +r.cost }); });
