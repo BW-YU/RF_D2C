@@ -23,8 +23,8 @@ const SOURCE = "cafe24.rf_cafe24_order_items_current";
 const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
-const ENGINE_VERSION = "order-cost-v2.5.2";
-const ORDER_ENGINE_VERSION = "order-cost-v3.5.0";   // 261207 혼합 유형 주문 물류(주 유형 혼합 요율)
+const ENGINE_VERSION = "order-cost-v2.5.3";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
+const ORDER_ENGINE_VERSION = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
 
@@ -112,6 +112,14 @@ function productType(productName) {
   return "캔";
 }
 
+// 261207 오너(P-MKT 경유) 「12/6 주문당 물류 12,448원 과대」 진단: 옵션 「개입 수=[맛보기팩/20개입] 화이바 20」·
+//   「[BEST/48개입] 딸기 48」처럼 **한 맛 팩의 라벨 괄호 안 「/」**를 혼합 표시로 읽어 단품 주문이 혼합 요율로 갔다
+//   (화이바 혼합 요율표는 46·66·86입만 있어 20입이 46입 박스 ₩12,589로 올림 — 단품 20입은 ₩4,954).
+//   「[…NN개입]」 라벨 괄호만 지우고 판정한다. 골라담기·「+」·「혼합」과 괄호 밖 「/」는 그대로 혼합이다.
+function optMixed(optionName) {
+  return /\+|\/|혼합|골라/i.test(String(optionName || "").replace(/\[[^\]]*\d+\s*개입[^\]]*\]/g, ""));
+}
+
 function rateAsOf(card, date, type, units, mixed) {
   const pack = mixed ? "혼합" : "단품";
   const eligible = card.filter(r => r.effectiveDate <= date && r.productType === type && r.packType === pack);
@@ -172,7 +180,7 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
       if (order.lines.some(x => dateValue(x.deliveredDate))) a.delivered_date_orders++;
       let units = 0, orderCogs = 0, orderCostOk = true;
       const parsedLines = [];
-      const types = new Set(), components = new Set(), unitsByType = new Map();
+      const types = new Set(), components = new Set(), unitsByType = new Map(), compsByType = new Map(), optByType = new Map();
       for (const r of order.lines) {
         const qty = Number(r.quantity || 0); a.item_line_count++; a.item_quantity += Math.max(qty, 0);
         const pn = String(r.productName || ""), on = String(r.optionName || "");
@@ -195,19 +203,37 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
         const split = lineBrandSplit(parsed, pn, dm.brand);
         split.forEach((x, i) => parsedLines.push({ ...dm, brand: x.brand, cogs: qty * parsed.boxCost * x.cogsShare,
           units: qty * parsed.cans * x.unitShare, net: lineNet * x.unitShare, line: i === 0 ? 1 : 0 }));
-        types.add(productType(pn)); components.add(`${pn}|${on}`);
-        unitsByType.set(productType(pn), (unitsByType.get(productType(pn)) || 0) + qty * parsed.cans);
+        const pt = productType(pn);
+        types.add(pt); components.add(`${pn}|${on}`);
+        unitsByType.set(pt, (unitsByType.get(pt) || 0) + qty * parsed.cans);
+        if (!compsByType.has(pt)) compsByType.set(pt, new Set());
+        compsByType.get(pt).add(`${pn}|${on}`);
+        if (optMixed(on)) optByType.set(pt, true);
       }
       a.cogs += orderCogs;
       // 261207 오너(P-MKT 경유): 한 주문에 유형이 2종 이상(캔+화이바 등 — 12/6 감사제 화이바 동봉 377건)이면 전에는 type=null로
       //   물류 미매칭 → 그날 is_trusted=false → 대시보드 CM1이 마감 비율 대용으로 떨어졌다.
-      //   같은 박스 출고로 보고 **주 유형(캔 수 최다) 혼합 요율 × 전체 캔 수**로 매긴다(exact=false). 12/6 비교: 이 방식 ₩8.23M ·
-      //   「주 유형 혼합 + 나머지 유형 단품 요율 합」 ₩6.97M(380건) — 오너 지정은 앞쪽(보수적·큰 값).
-      const domType = types.size > 1 ? [...unitsByType.entries()].sort((x, y) => y[1] - x[1])[0][0] : null;
-      const type = types.size === 1 ? [...types][0] : domType;
-      const mixed = types.size > 1 || components.size > 1 || order.lines.some(r => /\+|\/|혼합|골라/i.test(String(r.optionName || "")));
-      let ship = type && units > 0 ? rateAsOf(ratecard, date, type, units, mixed) : null;
-      if (ship && types.size > 1) ship = { ...ship, exact: false };
+      //   v3.5.0은 「주 유형 혼합 요율 × 전체 캔 수」였는데 12/6 혼합 주문 건당 ₩21,660(평소 주문의 2배)로 과대 → v3.5.1:
+      //   **주 유형(캔 수 최다) = 그 유형만의 구성으로 단품/혼합 판정한 자기 요율, 나머지 유형 = 단품 요율(없으면 혼합) 합.**
+      //   근거: 화이바 20입은 자체 케이스(단품 ₩4,954)로 나가고 정가표가 박스 단위라, 동봉분을 별도 케이스로 더하는 쪽이
+      //   「없던 혼합 박스로 올림」보다 출고에 가깝다. 12/6 380건 비교는 PR 본문. 「캔」/「페트」 분류 차는 정가표 금액이
+      //   사실상 같아(24입 단품 둘 다 ₩4,954) 영향이 없다 — 500mL 페트가 「캔」으로 분류되는 것은 정가표 대사(260913 9월 마감)
+      //   기준이라 이번에 바꾸지 않는다.
+      const mixed = components.size > 1 || order.lines.some(r => optMixed(r.optionName));
+      let ship = null;
+      if (types.size === 1 && units > 0) {
+        ship = rateAsOf(ratecard, date, [...types][0], units, mixed);
+      } else if (types.size > 1) {
+        const ranked = [...unitsByType.entries()].sort((x, y) => y[1] - x[1]);
+        let cost = 0, ok = true;
+        ranked.forEach(([t, u], i) => {
+          const own = compsByType.get(t).size > 1 || !!optByType.get(t);
+          const s = i === 0 ? rateAsOf(ratecard, date, t, u, own)
+            : (rateAsOf(ratecard, date, t, u, false) || rateAsOf(ratecard, date, t, u, true));
+          if (s) cost += s.cost; else ok = false;
+        });
+        ship = ok && cost > 0 ? { cost, exact: false } : null;
+      }
       if (ship) { a.logistics += ship.cost; a.logistics_matched_orders++; if (ship.exact) a.exact_rate_orders++; }
       else a.unmatched_logistics_orders++;
       for (const line of parsedLines) {
@@ -345,4 +371,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(e => { console.error("[cost-v2] 실패:", e && e.stack || e); process.exit(1); });
-module.exports = { sizedName, csvCells, dateValue, loadRatecard, brandOf, lineBrandSplit, priceBrand, dealFor, productType, rateAsOf, computeDaily, sourceRows, readPriceLog };
+module.exports = { sizedName, csvCells, dateValue, loadRatecard, brandOf, lineBrandSplit, priceBrand, dealFor, productType, optMixed, rateAsOf, computeDaily, sourceRows, readPriceLog };
