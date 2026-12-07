@@ -9,7 +9,10 @@ assert.equal(productType("클룹 애사비즈 30개입"), "파우치");
 assert.equal(productType("스프린트 에너지 24개입"), "캔");
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 24, false), { cost: 4954, exact: true });
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 48, true), { cost: 10878, exact: true });
-assert.equal(rateAsOf(card, "2026-09-14", "캔", 30, false).cost, 7635);
+// 261207 오너: 30입은 1박스·송장 1개 → 단품·혼합 모두 5,439원(24입 혼합 박스와 같음, 06-23 소급). 전엔 단품 24+6 분할 7,635원.
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "페트", 30, false), { cost: 5439, exact: true });
 const prices = [{ mall: "cloop", brand: "애사비", deal: "기본딜", packCount: 48,
   salePrice: 46900, effectiveFrom: "2026-07-30", effectiveTo: null }];
 assert.equal(dealFor("애사비소다", "48개입", "cloop", "2026-09-14", 48, 46900, prices).deal, "기본딜");
