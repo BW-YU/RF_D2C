@@ -10,9 +10,20 @@ assert.equal(productType("스프린트 에너지 24개입"), "캔");
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 24, false), { cost: 4954, exact: true });
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 48, true), { cost: 10878, exact: true });
 // 261207 오너: 30입은 1박스·송장 1개 → 단품·혼합 모두 5,439원(24입 혼합 박스와 같음, 06-23 소급). 전엔 단품 24+6 분할 7,635원.
-assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false), { cost: 5439, exact: true });
-assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true), { cost: 5439, exact: true });
-assert.deepEqual(rateAsOf(card, "2026-09-14", "페트", 30, false), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false, { offhour: true }), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true, { offhour: true }), { cost: 5439, exact: true });
+// 오프아워가 아닌 「캔」(애사비소다 500mL 등) 30입은 합배가 아니다 → 24+6(단품 4,954+2,681 · 혼합 5,439+단품 6 2,681).
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false), { cost: 4954 + 2681, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true), { cost: 5439 + 2681, exact: false });
+// 261207 오너 정정: 합배(1박스)는 오프아워 캔 30입만. 페트 30은 #88 이전 값(혼합 8,120 행 · 단품 24+6 = 4,954+2,681).
+assert.deepEqual(rateAsOf(card, "2026-09-14", "페트", 30, false), { cost: 4954 + 2681, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "페트", 30, true), { cost: 8120, exact: true });
+// 나머지는 24입 박스 + 나머지 박스(30입 박스는 분할에 끼지 않는다). 36 = 24+12, 42 = 24+18(단품 18 행이 없어 혼합 18 3,674), 132 = 24×5+12.
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 36, false), { cost: 4954 + 3557, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 42, false), { cost: 4954 + 3674, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 132, true), { cost: 5439 * 5 + 3557, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 36, true), { cost: 8996, exact: true });      // 정가표 정확한 행은 그대로
+assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 60, false), { cost: 4954 * 2 + 3557, exact: false });
 const prices = [{ mall: "cloop", brand: "애사비", deal: "기본딜", packCount: 48,
   salePrice: 46900, effectiveFrom: "2026-07-30", effectiveTo: null }];
 assert.equal(dealFor("애사비소다", "48개입", "cloop", "2026-09-14", 48, 46900, prices).deal, "기본딜");

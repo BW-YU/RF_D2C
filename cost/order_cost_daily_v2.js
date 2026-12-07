@@ -23,8 +23,8 @@ const SOURCE = "cafe24.rf_cafe24_order_items_current";
 const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
-const ENGINE_VERSION = "order-cost-v2.6.0";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
-const ORDER_ENGINE_VERSION = "order-cost-v3.6.0";   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
+const ENGINE_VERSION = "order-cost-v2.6.1";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
+const ORDER_ENGINE_VERSION = "order-cost-v3.6.1";   // 261207 v3.6.1 캔·페트 24입 박스 분할(rateAsOf)   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
 // const ORDER_ENGINE_VERSION_PREV = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
@@ -170,17 +170,45 @@ function ovExtraBoxCost(pn, on, add, costs) {
   return null;
 }
 
-function rateAsOf(card, date, type, units, mixed) {
-  const pack = mixed ? "혼합" : "단품";
-  const eligible = card.filter(r => r.effectiveDate <= date && r.productType === type && r.packType === pack);
+function latestRows(card, date, type, pack) {
   const latestByUnits = new Map();
-  for (const r of eligible) {
+  for (const r of card) {
+    if (!(r.effectiveDate <= date && r.productType === type && r.packType === pack)) continue;
     const prev = latestByUnits.get(r.units);
     if (!prev || r.effectiveDate > prev.effectiveDate) latestByUnits.set(r.units, r);
   }
-  const rows = [...latestByUnits.values()].sort((a, b) => a.units - b.units);
+  return [...latestByUnits.values()].sort((a, b) => a.units - b.units);
+}
+
+// 261207 오너 정정(P-MKT msg_4222ccea418f): 한 박스(합배)로 나가는 건 **오프아워 30입(캔 30입)뿐**이고 나머지는 24입 단위로 박스를 나눈다
+//   (36 = 24+12, 42 = 24+18, 132 = 24×5+12). 캔·페트는 정가표에 정확한 행이 없으면 「24입 박스 × n + 나머지 박스」로 계산한다.
+//   나머지 박스 요율: ① 같은 단품/혼합 표의 그 입수 행 ② 없으면 반대 표(단품↔혼합)의 그 입수 행(예: 단품 18 → 혼합 18 3,674)
+//   ③ 그래도 없으면 같은 표에서 나머지 이상인 가장 작은 박스. 30입 행은 정확히 30일 때만 쓴다(분할에 끼지 않는다).
+//   그 밖의 유형(화이바 20·파우치 15·1.5L)은 기존 「큰 규격부터 분할」 그대로.
+//   ⚠️ 이 엔진의 「캔」에는 애사비소다 500mL(실제 페트)도 들어 있다(productType 주석). 12/1~6 캔 30입 1,543건 중
+//   무한담기·1+1·100원 애사비소다가 섞여 있어, **30입 행은 그 유형 줄이 전부 오프아워일 때만**(opts.offhour) 쓴다.
+//   그 밖의 30입은 24+6으로 나눈다.
+const BOX24_TYPES = new Set(["캔", "페트"]);
+
+function rateAsOf(card, date, type, units, mixed, opts = {}) {
+  const pack = mixed ? "혼합" : "단품";
+  const rows = latestRows(card, date, type, pack).filter(r => !(r.units === 30 && type === "캔" && !opts.offhour));
   const exact = rows.find(r => r.units === units);
   if (exact) return { cost: exact.cost, exact: true };
+  if (BOX24_TYPES.has(type)) {
+    const box = rows.find(r => r.units === 24);
+    if (box) {
+      const n = Math.floor(units / 24), rem = units - n * 24;
+      let cost = n * box.cost;
+      if (rem > 0) {
+        const other = latestRows(card, date, type, mixed ? "단품" : "혼합").filter(r => r.units !== 30);
+        const r = rows.find(x => x.units === rem) || other.find(x => x.units === rem) || rows.find(x => x.units >= rem);
+        if (!r) return null;
+        cost += r.cost;
+      }
+      return cost > 0 ? { cost, exact: false } : null;
+    }
+  }
   // 정가표에 정확한 박스가 없으면 큰 규격부터 결정론적으로 분할한다.
   let remain = units, cost = 0;
   for (const r of [...rows].sort((a, b) => b.units - a.units)) {
@@ -230,7 +258,7 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
       if (order.lines.some(x => dateValue(x.deliveredDate))) a.delivered_date_orders++;
       let units = 0, orderCogs = 0, orderCostOk = true;
       const parsedLines = [];
-      const types = new Set(), components = new Set(), unitsByType = new Map(), compsByType = new Map(), optByType = new Map();
+      const types = new Set(), components = new Set(), unitsByType = new Map(), compsByType = new Map(), optByType = new Map(), nonOffhour = new Set();
       for (const r of order.lines) {
         const qty = Number(r.quantity || 0); a.item_line_count++; a.item_quantity += Math.max(qty, 0);
         const pn = String(r.productName || ""), on = String(r.optionName || "");
@@ -260,6 +288,7 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
         if (!compsByType.has(pt)) compsByType.set(pt, new Set());
         compsByType.get(pt).add(`${pn}|${on}`);
         if (optMixed(on)) optByType.set(pt, true);
+        if (!/오프아워/.test(pn)) nonOffhour.add(pt);   // 261207 30입 합배는 오프아워(캔)만
       }
       a.cogs += orderCogs;
       // 261207 오너(P-MKT 경유): 한 주문에 유형이 2종 이상(캔+화이바 등 — 12/6 감사제 화이바 동봉 377건)이면 전에는 type=null로
@@ -273,14 +302,15 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
       const mixed = components.size > 1 || order.lines.some(r => optMixed(r.optionName));
       let ship = null;
       if (types.size === 1 && units > 0) {
-        ship = rateAsOf(ratecard, date, [...types][0], units, mixed);
+        ship = rateAsOf(ratecard, date, [...types][0], units, mixed, { offhour: !nonOffhour.has([...types][0]) });
       } else if (types.size > 1) {
         const ranked = [...unitsByType.entries()].sort((x, y) => y[1] - x[1]);
         let cost = 0, ok = true;
         ranked.forEach(([t, u], i) => {
           const own = compsByType.get(t).size > 1 || !!optByType.get(t);
-          const s = i === 0 ? rateAsOf(ratecard, date, t, u, own)
-            : (rateAsOf(ratecard, date, t, u, false) || rateAsOf(ratecard, date, t, u, true));
+          const oh = { offhour: !nonOffhour.has(t) };
+          const s = i === 0 ? rateAsOf(ratecard, date, t, u, own, oh)
+            : (rateAsOf(ratecard, date, t, u, false, oh) || rateAsOf(ratecard, date, t, u, true, oh));
           if (s) cost += s.cost; else ok = false;
         });
         ship = ok && cost > 0 ? { cost, exact: false } : null;
