@@ -58,6 +58,18 @@ kakao AS (
   WHERE date >= DATE_SUB(CURRENT_DATE('Asia/Seoul'), INTERVAL 2 YEAR)
   GROUP BY report_date, mall, campaign_id
 ),
+-- 틱톡(261207 오너 결정 — 맥 launchd 적재, tiktok/tiktok_to_bigquery.py). 행 단위 = 광고그룹.
+--   campaign_name = '캠페인 / 광고그룹' — 브랜드는 캠페인명(TT_오프아워_…·TT_애사비즈_…), 세부(CHAMOMILE=오프아워티)는
+--   광고그룹명으로 대시보드 cbrand 규칙이 가른다. 카페24 ad=tiktok의 utm_campaign = 광고그룹명.
+--   is_residual 행 = 캠페인 합 − Σ광고그룹(삭제 그룹 등) 보정 → 합계 = 광고주 합(12/6 904,522 일치).
+--   전환 = complete_payment(구매), 전환값 = 구매 가치. ⚠️ 적재기 push_unified()와 형식을 맞출 것.
+tiktok AS (
+  SELECT report_date, 'cloop' AS mall, 'tiktok' AS media, adgroup_id AS campaign_id,
+    CONCAT(campaign_name, ' / ', adgroup_name) AS campaign_name, CAST(NULL AS STRING) AS landing,
+    impressions, clicks, spend AS cost, CAST(complete_payment AS FLOAT64) AS conversions, purchase_value AS conversion_value
+  FROM `rf-ads-db-500505.tiktok_ads.rf_tiktok_adgroup_daily`
+  WHERE report_date >= DATE_SUB(CURRENT_DATE('Asia/Seoul'), INTERVAL 2 YEAR)
+),
 -- 광고 어드민 다운로드 RAW(과거 이력 보완, mart.ad_manual).
 -- 중복 방지: 같은 (media,mall,report_date)가 API에 있으면 API 우선, 없을 때만 수동 RAW 사용.
 api_union AS (
@@ -65,6 +77,7 @@ api_union AS (
   UNION ALL SELECT * FROM naver
   UNION ALL SELECT * FROM google
   UNION ALL SELECT * FROM kakao
+  UNION ALL SELECT * FROM tiktok
 ),
 api_dates AS (
   SELECT DISTINCT media, mall, report_date FROM api_union

@@ -2,6 +2,11 @@
 
 내부용 데이터 수집·mart 파이프라인. 비밀값은 GitHub Secrets로 관리한다.
 
+## TikTok Ads
+
+- 수집기: `tiktok/tiktok_to_bigquery.py` — **맥 launchd**(토큰이 맥 로컬에만 있음, 261207 오너 결정). 상세 `tiktok/README.md`.
+- 적재: `tiktok_ads.*` → `mart.ad_unified_src`(tiktok CTE) · `mart.ad_unified_daily` media='tiktok'.
+
 ## Google Ads
 
 - 수집기: `google_ads/google_ads_to_bigquery.py`
