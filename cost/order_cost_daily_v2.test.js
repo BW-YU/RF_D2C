@@ -175,3 +175,24 @@ assert.equal(optMixed("파인애플 24개입"), false);
 assert.equal(rateAsOf(card, "2026-12-06", "화이바", 20, false).cost, 4954);
 assert.equal(rateAsOf(card, "2026-12-06", "화이바", 20, true).cost, 12589);
 console.log("order_cost_daily_v2 mixed-flag tests OK");
+
+// 261207 v3.6.0 파싱 보강 3종(ovExtraBoxCost).
+const { ovExtraBoxCost } = require("./order_cost_daily_v2");
+const xc = parseCost([[0, 0, 0, "[상온]클룹_애사비소다,레몬비니거,500ml*1입", 0, 0, 290], [0, 0, 0, "[상온]클룹_애사비소다,오리지널,500ml*1입", 0, 0, 280],
+  [0, 0, 0, "[상온]클룹_오프아워,스윗피치,350ml*1입", 0, 0, 330], [0, 0, 0, "[상온]클룹_오프아워,라임브리즈,350ml*1입", 0, 0, 320],
+  [0, 0, 0, "[상온]클룹_오프아워티,캐모마일,350ml*1입", 0, 0, 406]]);
+ovGroups(xc);
+// ② 무한담기: 「(6개입)」 조각을 모두 센다(전: 첫 6캔만).
+const xs = ovExtraBoxCost("[시크릿 한정] 애사비소다 6개입 무한담기 초특가 500ml", "6개입 6900원=레몬비니거 (6개입), 6개입 5900원=사과 (6개입), 6개입 4900원=레몬비니거 (6개입)", "", xc);
+assert.equal(xs.cans, 18); assert.equal(xs.boxCost, 290 * 12 + 280 * 6);
+// ① 추가옵션 맛 구성 + 이웃 그룹: 오프아워티(캐모마일만) 상품의 스윗피치는 오프아워 단가.
+const xa = ovExtraBoxCost("[온라인 최저가] 클룹 오프아워 티 캐모마일 350mL 골라담기", "개입 수=12개입_1", "맛 선택=스윗피치*6 / 캐모마일*6", xc);
+assert.equal(xa.cans, 12); assert.equal(xa.boxCost, 330 * 6 + 406 * 6);
+// 추가옵션 합이 옵션 병수와 다르면 손대지 않는다.
+assert.equal(ovExtraBoxCost("클룹 애사비소다 500ml", "애사비소다 500mL=[24개입] 레몬비니거 24", "맛 선택=레몬비니거*12", xc), null);
+// 어느 그룹에도 없는 맛이면 null(기존 그룹 평균 경로).
+assert.equal(ovExtraBoxCost("클룹 애사비소다 500ml", "애사비소다 500mL=[12개입] 레몬비니거 12", "맛 선택=없는맛*12", xc), null);
+// ③ 증정팩: ② 6캔을 더한다.
+const xg = ovExtraBoxCost("[시크릿 할인] 애사비소다 1+1 & 100원 500ml", "① 개입 수=[체험팩] 레몬비니거 12+12개입, ② 100원 증정팩=[추가 혜택] 레몬비니거 6개입", "", xc);
+assert.equal(xg.cans, 30); assert.equal(xg.boxCost, 290 * 30);
+console.log("order_cost_daily_v2 extra-parse tests OK");
