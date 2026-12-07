@@ -24,7 +24,7 @@ const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
 const ENGINE_VERSION = "order-cost-v2.6.1";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
-const ORDER_ENGINE_VERSION = "order-cost-v3.6.1";   // 261207 v3.6.1 캔·페트 24입 박스 분할(rateAsOf)   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
+const ORDER_ENGINE_VERSION = "order-cost-v3.6.2";   // 261207 v3.6.2 오프아워 30입 1박스 12/6부터(정가표 effective_date)   // 261207 v3.6.1 캔·페트 24입 박스 분할(rateAsOf)   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
 // const ORDER_ENGINE_VERSION_PREV = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
@@ -187,6 +187,7 @@ function latestRows(card, date, type, pack) {
 //   그 밖의 유형(화이바 20·파우치 15·1.5L)은 기존 「큰 규격부터 분할」 그대로.
 //   ⚠️ 이 엔진의 「캔」에는 애사비소다 500mL(실제 페트)도 들어 있다(productType 주석). 12/1~6 캔 30입 1,543건 중
 //   무한담기·1+1·100원 애사비소다가 섞여 있어, **30입 행은 그 유형 줄이 전부 오프아워일 때만**(opts.offhour) 쓴다.
+//   오프아워 30입 5,439원 행은 2026-12-06부터(종료일 없음, 오너 12/7 정정) — 그 전은 정가표 원래 행(혼합 8,120 · 단품 24+6).
 //   그 밖의 30입은 24+6으로 나눈다.
 const BOX24_TYPES = new Set(["캔", "페트"]);
 
