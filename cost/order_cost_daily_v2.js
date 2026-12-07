@@ -24,7 +24,7 @@ const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
 const ENGINE_VERSION = "order-cost-v2.5.2";
-const ORDER_ENGINE_VERSION = "order-cost-v3.4.2";
+const ORDER_ENGINE_VERSION = "order-cost-v3.5.0";   // 261207 혼합 유형 주문 물류(주 유형 혼합 요율)
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
 
@@ -172,7 +172,7 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
       if (order.lines.some(x => dateValue(x.deliveredDate))) a.delivered_date_orders++;
       let units = 0, orderCogs = 0, orderCostOk = true;
       const parsedLines = [];
-      const types = new Set(), components = new Set();
+      const types = new Set(), components = new Set(), unitsByType = new Map();
       for (const r of order.lines) {
         const qty = Number(r.quantity || 0); a.item_line_count++; a.item_quantity += Math.max(qty, 0);
         const pn = String(r.productName || ""), on = String(r.optionName || "");
@@ -196,11 +196,18 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
         split.forEach((x, i) => parsedLines.push({ ...dm, brand: x.brand, cogs: qty * parsed.boxCost * x.cogsShare,
           units: qty * parsed.cans * x.unitShare, net: lineNet * x.unitShare, line: i === 0 ? 1 : 0 }));
         types.add(productType(pn)); components.add(`${pn}|${on}`);
+        unitsByType.set(productType(pn), (unitsByType.get(productType(pn)) || 0) + qty * parsed.cans);
       }
       a.cogs += orderCogs;
-      const type = types.size === 1 ? [...types][0] : null;
-      const mixed = components.size > 1 || order.lines.some(r => /\+|\/|혼합|골라/i.test(String(r.optionName || "")));
-      const ship = type && units > 0 ? rateAsOf(ratecard, date, type, units, mixed) : null;
+      // 261207 오너(P-MKT 경유): 한 주문에 유형이 2종 이상(캔+화이바 등 — 12/6 감사제 화이바 동봉 377건)이면 전에는 type=null로
+      //   물류 미매칭 → 그날 is_trusted=false → 대시보드 CM1이 마감 비율 대용으로 떨어졌다.
+      //   같은 박스 출고로 보고 **주 유형(캔 수 최다) 혼합 요율 × 전체 캔 수**로 매긴다(exact=false). 12/6 비교: 이 방식 ₩8.23M ·
+      //   「주 유형 혼합 + 나머지 유형 단품 요율 합」 ₩6.97M(380건) — 오너 지정은 앞쪽(보수적·큰 값).
+      const domType = types.size > 1 ? [...unitsByType.entries()].sort((x, y) => y[1] - x[1])[0][0] : null;
+      const type = types.size === 1 ? [...types][0] : domType;
+      const mixed = types.size > 1 || components.size > 1 || order.lines.some(r => /\+|\/|혼합|골라/i.test(String(r.optionName || "")));
+      let ship = type && units > 0 ? rateAsOf(ratecard, date, type, units, mixed) : null;
+      if (ship && types.size > 1) ship = { ...ship, exact: false };
       if (ship) { a.logistics += ship.cost; a.logistics_matched_orders++; if (ship.exact) a.exact_rate_orders++; }
       else a.unmatched_logistics_orders++;
       for (const line of parsedLines) {
