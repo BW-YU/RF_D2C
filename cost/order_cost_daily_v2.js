@@ -24,7 +24,8 @@ const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
 const ENGINE_VERSION = "order-cost-v2.6.1";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
-const ORDER_ENGINE_VERSION = "order-cost-v3.6.2";   // 261207 v3.6.2 오프아워 30입 1박스 12/6부터(정가표 effective_date)   // 261207 v3.6.1 캔·페트 24입 박스 분할(rateAsOf)   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
+const ORDER_ENGINE_VERSION = "order-cost-v3.6.3";   // 261207 v3.6.3 「수량 선택=상품명 N개입」 캔 수 과다 수정(사이버펑크 2기)
+// const ORDER_ENGINE_VERSION_PREV_362 = "order-cost-v3.6.2";   // 261207 v3.6.2 오프아워 30입 1박스 12/6부터(정가표 effective_date)   // 261207 v3.6.1 캔·페트 24입 박스 분할(rateAsOf)   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
 // const ORDER_ENGINE_VERSION_PREV = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
