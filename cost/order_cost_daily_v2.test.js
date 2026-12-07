@@ -10,8 +10,12 @@ assert.equal(productType("스프린트 에너지 24개입"), "캔");
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 24, false), { cost: 4954, exact: true });
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 48, true), { cost: 10878, exact: true });
 // 261207 오너: 30입은 1박스·송장 1개 → 단품·혼합 모두 5,439원(24입 혼합 박스와 같음, 06-23 소급). 전엔 단품 24+6 분할 7,635원.
-assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false, { offhour: true }), { cost: 5439, exact: true });
-assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true, { offhour: true }), { cost: 5439, exact: true });
+// 261207 오너 정정: 오프아워 30입 1박스 5,439원은 **12/6부터**(종료일 없음). 12/5까지는 #88 이전(혼합 8,120 행 · 단품 24+6).
+assert.deepEqual(rateAsOf(card, "2026-12-06", "캔", 30, false, { offhour: true }), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2027-03-01", "캔", 30, false, { offhour: true }), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-12-05", "캔", 30, false, { offhour: true }), { cost: 4954 + 2681, exact: false });
+assert.deepEqual(rateAsOf(card, "2026-12-06", "캔", 30, true, { offhour: true }), { cost: 5439, exact: true });
+assert.deepEqual(rateAsOf(card, "2026-12-05", "캔", 30, true, { offhour: true }), { cost: 8120, exact: true });
 // 오프아워가 아닌 「캔」(애사비소다 500mL 등) 30입은 합배가 아니다 → 24+6(단품 4,954+2,681 · 혼합 5,439+단품 6 2,681).
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, false), { cost: 4954 + 2681, exact: false });
 assert.deepEqual(rateAsOf(card, "2026-09-14", "캔", 30, true), { cost: 5439 + 2681, exact: false });
