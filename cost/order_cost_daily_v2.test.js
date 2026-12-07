@@ -162,3 +162,16 @@ const ohOne = "[출시특가] 오프아워 시크릿 1+1 & 100원 특가!";
 assert.equal(ovBoxCost(ohOne, "개입 수=[베스트] 30개입 (24+6), 본품 구성 *6개입 별도 선택=[NEW] 라임 12 + 자몽 12", ohp, false).cans, 24);
 assert.equal(ovBoxCost(ohOne, "① 총 개입 수=[체험팩] 18개입 (12+6), ② 본품 구성 *6개입 별도 선택=[베스트] 라임브리즈 6 ＋ 피치릴렉서 6", ohp, false).cans, 12);
 console.log("order_cost_daily_v2 pack-total tests OK");
+
+// 261207 v3.5.1: 한 맛 팩 라벨 괄호 「[맛보기팩/20개입]」의 「/」는 혼합이 아니다. 괄호 밖 「/」·「+」·골라담기는 그대로 혼합.
+const { optMixed } = require("./order_cost_daily_v2");
+assert.equal(optMixed("개입 수=[맛보기팩/20개입] 화이바 20"), false);
+assert.equal(optMixed("애사비소다 500mL=[BEST/48개입] 딸기 48"), false);
+assert.equal(optMixed("맛 선택=애사비소다 콜라*24 / 오프아워 자몽피즈*24"), true);
+assert.equal(optMixed("① 개입 수=[체험팩] 24개입, ② 맛 구성=[베스트] 라임 12 + 자몽 6 + 피치릴렉서 6"), true);
+assert.equal(optMixed("[한정판매] 골라담기 48개입"), true);
+assert.equal(optMixed("파인애플 24개입"), false);
+// 화이바 단품 20입 = 단품 요율(혼합 요율표엔 20입이 없어 46입으로 올림되던 값과 대비).
+assert.equal(rateAsOf(card, "2026-12-06", "화이바", 20, false).cost, 4954);
+assert.equal(rateAsOf(card, "2026-12-06", "화이바", 20, true).cost, 12589);
+console.log("order_cost_daily_v2 mixed-flag tests OK");
