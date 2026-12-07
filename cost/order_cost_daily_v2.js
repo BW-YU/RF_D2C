@@ -14,7 +14,7 @@ const path = require("path");
 const { BigQuery } = require("@google-cloud/bigquery");
 const {
   ovSizeOf, sizedName, parseCost, ovGroups, ovBoxCost, ovMixedBoxCost, ovShortBoxCost, ovLabeledBoxCost, sheetForDate, readCostLedger,
-  kstDateStr, addDaysStr,
+  kstDateStr, addDaysStr, ovGrpOf, ovFlavorCost, ovCleanFl,
 } = require("./cost_to_bigquery");
 
 const PROJECT = process.env.BQ_PROJECT || "rf-ads-db-500505";
@@ -23,8 +23,9 @@ const SOURCE = "cafe24.rf_cafe24_order_items_current";
 const TARGET = "mart.dtc_order_cost_daily_v2";
 const ORDER_TARGET = "mart.dtc_order_cost_daily_v3";
 const LOOKBACK_DAYS = Number(process.env.LOOKBACK_DAYS || 3);
-const ENGINE_VERSION = "order-cost-v2.5.3";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
-const ORDER_ENGINE_VERSION = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
+const ENGINE_VERSION = "order-cost-v2.6.0";   // 261207 혼합 판정·유형 혼합 물류(아래 optMixed·shipFor 주석)
+const ORDER_ENGINE_VERSION = "order-cost-v3.6.0";   // 261207 v3.6.0 중복 적재 제거·쿠폰 차감 매출·파싱 3종(ovExtraBoxCost)
+// const ORDER_ENGINE_VERSION_PREV = "order-cost-v3.5.1";   // 261207 v3.5.0 혼합 유형 → v3.5.1 주 유형 자기 요율 + 나머지 단품, 「[라벨/NN개입]」 오판 제거
 const COST_MIN_COVERAGE = Number(process.env.COST_MIN_COVERAGE || 0.95);
 const SHIP_MIN_COVERAGE = Number(process.env.SHIP_MIN_COVERAGE || 0.95);
 
@@ -120,6 +121,55 @@ function optMixed(optionName) {
   return /\+|\/|혼합|골라/i.test(String(optionName || "").replace(/\[[^\]]*\d+\s*개입[^\]]*\]/g, ""));
 }
 
+// ── 261207 v3.6.0 파싱 보강 (P-MKT 12/6 독립 재계산 cogs_verify_1206 — 상품 495·614·629·230·627 차이) ──────────────
+// 맛 단가: 상품명 그룹에 그 맛이 있으면 그 그룹, 없으면 이름이 겹치는 이웃 그룹(오프아워티 ↔ 오프아워)에서 찾는다.
+//   629 「클룹 오프아워 티 캐모마일 350mL 골라담기」는 그룹이 「오프아워티」(캐모마일만)라 스윗피치·라임 등도 캐모마일 단가(406원)로 갔다.
+//   어느 그룹에도 맛이 없으면 null — 호출부가 기존 경로(그룹 평균)로 돌아간다.
+function addFlavorUnit(pn, text, costs) {
+  const grp = ovGrpOf(pn); if (!grp) return null;
+  const fl = ovCleanFl(text); if (!fl) return null;
+  const hit = g => costs.some(c => c.grp === g && c.flav && (fl.includes(c.flav) || c.flav.includes(fl)));
+  if (hit(grp)) return ovFlavorCost(pn, fl, costs, false);
+  const size = ovSizeOf(pn);
+  const near = [...new Set(costs.map(c => c.grp))].filter(g => g && g !== grp && (grp.startsWith(g) || g.startsWith(grp)) && hit(g));
+  return near.length ? ovFlavorCost(`${near[0]}${size ? ` ${size}ml` : ""}`, fl, costs, false) : null;
+}
+// 세 경우만 다룬다. 해당 없으면 null → 기존 파서 체인.
+//   ① 추가옵션 맛 구성 「맛 선택=딸기*24 / 제주감귤*24 …」(230·627·471·629): 기존은 옵션 「24개입」만 읽어 그룹 평균 단가(289원).
+//      조각이 전부 「맛*수」이고 합이 옵션 병수와 같을 때만 맛별 단가로 바꾼다(병수는 바꾸지 않는다).
+//   ② 무한담기 「6개입 6900원=레몬비니거 (6개입), 6개입 5900원=신비복숭아 (6개입) …」(495): 첫 「6개입」만 읽어 42캔을 6캔으로 셌다.
+//   ③ 증정팩 「① 개입 수=[체험팩] 바이탈레몬 12+12개입, ② 100원 증정팩=[추가 혜택] 바이탈레몬 6개입」(614): ② 6캔 누락.
+//      이 상품은 증정분이 별도 100원 줄로 오지 않는다(11/20~12/6 614 주문 전수 확인) — 오프아워 1+1(ovPieces 주석)과 다르다.
+function ovExtraBoxCost(pn, on, add, costs) {
+  on = String(on || ""); add = String(add || "");
+  const gm = on.match(/②\s*[^=]*증정팩\s*[=:：]\s*(?:\[[^\]]*\]\s*)?(.+?)\s*(\d+)\s*개입\s*$/);
+  if (gm) {
+    const main = ovBoxCost(pn, on, costs, false), gift = ovBoxCost(pn, `${gm[1]} ${gm[2]}개입`, costs, false);
+    if (main && gift && main.cans > 0 && gift.cans > 0)
+      return { boxCost: main.boxCost + gift.boxCost, cans: main.cans + gift.cans, pieces: (main.pieces || 1) + (gift.pieces || 1),
+        comp: [...(main.comp || [{ text: pn, cogs: main.boxCost, cans: main.cans }]), ...(gift.comp || [{ text: gm[1], cogs: gift.boxCost, cans: gift.cans }])] };
+  }
+  const segs = [...on.matchAll(/=\s*([^,=]+?)\s*\((\d+)\s*개입\)/g)];
+  if (segs.length >= 2) {
+    const p = ovBoxCost(pn, segs.map(m => `${m[1].trim()} ${m[2]}`).join(" + "), costs, false);
+    if (p && p.cans === segs.reduce((a, m) => a + +m[2], 0)) return p;
+  }
+  const am = add.match(/^[^=]*=\s*(.+)$/);
+  if (am) {
+    const parts = am[1].split(/\s*\/\s*/).map(x => x.trim()).filter(Boolean).map(x => x.match(/^(.*?)\s*[*xX×]\s*(\d+)\s*$/));
+    const base = ovBoxCost(pn, on, costs, false);
+    if (parts.length && parts.every(Boolean) && base) {
+      let boxCost = 0, cans = 0; const comp = [];
+      for (const m of parts) {
+        const unit = addFlavorUnit(pn, m[1], costs); if (!(unit > 0)) return null;
+        boxCost += unit * +m[2]; cans += +m[2]; comp.push({ text: m[1], cogs: unit * +m[2], cans: +m[2] });
+      }
+      if (cans === base.cans) return { boxCost, cans, pieces: parts.length, comp };
+    }
+  }
+  return null;
+}
+
 function rateAsOf(card, date, type, units, mixed) {
   const pack = mixed ? "혼합" : "단품";
   const eligible = card.filter(r => r.effectiveDate <= date && r.productType === type && r.packType === pack);
@@ -186,7 +236,8 @@ function computeDaily(rawRows, ledger, ratecard, priceLog = []) {
         const pn = String(r.productName || ""), on = String(r.optionName || "");
         a.net_revenue += Number(r.allocatedNet || 0);
         // 261016: 상품명에 그룹이 없는 다브랜드 골라담기는 추가옵션 구성으로 원가를 낸다(ovMixedBoxCost 주석).
-        const parsed = ovBoxCost(sizedName(pn, r.catalogName), on, costs, order.mall === "sprint")
+        const parsed = (order.mall !== "sprint" ? ovExtraBoxCost(sizedName(pn, r.catalogName), on, r.addOption, costs) : null)   // 261207 v3.6.0
+          || ovBoxCost(sizedName(pn, r.catalogName), on, costs, order.mall === "sprint")
           || (order.mall !== "sprint" && r.addOption ? ovMixedBoxCost(r.addOption, costs) : null)
           || (order.mall !== "sprint" ? ovShortBoxCost(pn, on, costs) : null)    // 261017 공구 짧은 맛 이름(ovShortBoxCost 주석)
           || (order.mall !== "sprint" ? ovLabeledBoxCost(pn, on, costs) : null);  // 261119 럭키박스 라벨형 구성(ovLabeledBoxCost 주석)
@@ -273,6 +324,8 @@ async function sourceRows(bq, start, end, basis = "shipped") {
     WHERE mall IN ('cloop','sprint')
       ${orderBasis ? "" : `AND DATE(TIMESTAMP(JSON_VALUE(raw_json,'$.shipped_date')),'Asia/Seoul') BETWEEN '${start}' AND '${end}'`}
       AND IFNULL(JSON_VALUE(raw_json,'$.status_code'),'') NOT LIKE 'C%'
+    -- 261207 v3.6.0: _current에 같은 품목코드가 이중 적재된 날이 있다(12/6 품목 6개 × 4행, 12/7 02:43 재적재 → 원가 +27.9만).
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY mall, order_id, JSON_VALUE(raw_json,'$.order_item_code') ORDER BY ingested_at DESC) = 1
   ), catalog AS (
     -- 같은 몰·같은 상품번호로 과거에 팔린 이름 중 용량이 적힌 가장 최근 이름. 상품명이 바뀌며 용량이 빠진 경우
     -- (클룹 462 「[썸머블프 특가] 스프린트 에너지 500mL 4종」→「[시크릿 특가] 스프린트 에너지드링크 4종 …골라담기」)를 잇는다.
@@ -283,10 +336,13 @@ async function sourceRows(bq, start, end, basis = "shipped") {
     QUALIFY ROW_NUMBER() OVER (PARTITION BY mall, CAST(product_no AS STRING) ORDER BY report_date DESC) = 1
   ), orders AS (
     SELECT mall,order_id, DATE(ordered_at,'Asia/Seoul') order_date,
-      SAFE_CAST(JSON_VALUE(raw_json,'$.actual_order_amount.order_price_amount') AS FLOAT64)/1.1 order_net
+      -- 261207 v3.6.0: 쿠폰 할인을 뺀다(전: order_price_amount만 → 12/6 쿠폰 340만 미차감, 원가율 −0.70%p 과소).
+      (SAFE_CAST(JSON_VALUE(raw_json,'$.actual_order_amount.order_price_amount') AS FLOAT64)
+        - IFNULL(SAFE_CAST(JSON_VALUE(raw_json,'$.actual_order_amount.coupon_discount_price') AS FLOAT64),0))/1.1 order_net
     FROM \`${PROJECT}.cafe24.rf_cafe24_orders_current\`
     WHERE mall IN ('cloop','sprint') AND IFNULL(JSON_VALUE(raw_json,'$.canceled'),'F') NOT IN ('T','M')
       ${orderBasis ? `AND DATE(ordered_at,'Asia/Seoul') BETWEEN '${start}' AND '${end}'` : ""}
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY mall, order_id ORDER BY ingested_at DESC) = 1
   )
   SELECT ${orderBasis ? "o.order_date" : "ship_date"} AS date, o.order_date AS orderDate,
     DATE(TIMESTAMP(JSON_VALUE(i.raw_json,'$.delivered_date')),'Asia/Seoul') AS deliveredDate,
@@ -371,4 +427,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(e => { console.error("[cost-v2] 실패:", e && e.stack || e); process.exit(1); });
-module.exports = { sizedName, csvCells, dateValue, loadRatecard, brandOf, lineBrandSplit, priceBrand, dealFor, productType, optMixed, rateAsOf, computeDaily, sourceRows, readPriceLog };
+module.exports = { sizedName, csvCells, dateValue, loadRatecard, brandOf, lineBrandSplit, priceBrand, dealFor, productType, optMixed, ovExtraBoxCost, rateAsOf, computeDaily, sourceRows, readPriceLog };
