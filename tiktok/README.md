@@ -6,7 +6,7 @@
 |---|---|
 | 수집기 | `tiktok/tiktok_to_bigquery.py` (표준 라이브러리만, BQ는 ADC REST) |
 | 광고주 | 7114931321486524417 (클룹_오피셜, KRW, Asia/Seoul) — 몰 = cloop |
-| 토큰 | `~/.config/egnis_rf/tiktok_access_token` (600, 원본 iCloud `_secrets/`). 출력·로그·커밋 금지 |
+| 토큰 | 정본 iCloud `_secrets/tiktok_access_token`(맥북·맥미니 공용 볼트). launchd는 macOS 개인정보 보호로 iCloud를 못 읽어 `~/.config/egnis_rf/` 사본(600)을 쓴다 — 원본을 읽을 수 있는 실행·설치 때 자동 갱신, **토큰 교체 후 `install_launchd.sh` 재실행**. 출력·로그·커밋 금지 |
 | 설치 | `bash tiktok/install_launchd.sh` → 런타임 사본 `~/Library/Application Support/Egnis_RF/tiktok-loader` + plist 2개 |
 | 일정 | `kr.egnis.tiktok-daily` 04:45·06:20 최근 7일 확정 재적재 · `kr.egnis.tiktok-snapshot` 30분 오늘 누적(광고주 1회 호출) |
 

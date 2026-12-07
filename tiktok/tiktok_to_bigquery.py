@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """TikTok Marketing API → BigQuery (tiktok_ads) 적재기 — 261207 오너 결정 「맥에서 직접 적재」.
 
-왜 맥인가: 토큰이 맥 로컬(~/.config/egnis_rf/tiktok_access_token, 600)에만 있다. 다른 적재기(GitHub Actions)와 달리
-launchd가 로컬 런타임 사본(~/Library/Application Support/Egnis_RF/tiktok-loader)에서 돈다 — iCloud 경로 실행 금지.
+왜 맥인가: 토큰이 맥북·맥미니 공용 볼트(iCloud _secrets/tiktok_access_token)에만 있다. 다른 적재기(GitHub Actions)와 달리
+launchd가 로컬 런타임 사본(~/Library/Application Support/Egnis_RF/tiktok-loader)에서 돈다 — iCloud 경로 실행 금지(토큰 파일 읽기만 iCloud).
 표준 라이브러리만 쓴다(맥에 google-cloud-bigquery가 없다). BQ는 ADC 토큰으로 REST 호출.
 
 모드
@@ -31,7 +31,32 @@ KST = ZoneInfo("Asia/Seoul")
 PROJECT, LOCATION, DATASET = "rf-ads-db-500505", "asia-northeast3", "tiktok_ads"
 ADVERTISER = "7114931321486524417"          # 클룹_오피셜 (KRW, Asia/Seoul)
 MALL = "cloop"
-TOKEN_PATH = pathlib.Path.home() / ".config/egnis_rf/tiktok_access_token"
+# 261207 오너: 토큰 정본 = 맥북·맥미니 공용 볼트(iCloud _secrets). 원본을 먼저 읽는다.
+# ⚠️ launchd 프로세스는 macOS 개인정보 보호(TCC)로 iCloud 폴더 읽기가 막힌다(261207 실측 「Operation not permitted」 —
+#    심볼릭 링크도 대상 파일 기준으로 막힌다). 그때만 로컬 사본(~/.config/egnis_rf, 600)을 쓴다.
+#    원본을 읽을 수 있는 회차(대화형 실행·설치)는 사본을 원본으로 갱신한다 → 토큰을 바꾸면 install_launchd.sh 한 번이면 된다.
+TOKEN_PATH = pathlib.Path.home() / "Library/Mobile Documents/com~apple~CloudDocs/_secrets/tiktok_access_token"
+TOKEN_COPY = pathlib.Path.home() / ".config/egnis_rf/tiktok_access_token"
+
+
+def read_token():
+    try:
+        tok = TOKEN_PATH.read_text().strip()
+    except OSError:
+        tok = ""
+    if tok:
+        try:
+            if not TOKEN_COPY.exists() or TOKEN_COPY.read_text().strip() != tok:
+                TOKEN_COPY.parent.mkdir(parents=True, exist_ok=True)
+                TOKEN_COPY.write_text(tok)
+                TOKEN_COPY.chmod(0o600)
+        except OSError:
+            pass
+        return tok
+    try:
+        return TOKEN_COPY.read_text().strip()
+    except OSError:
+        raise SystemExit("토큰 읽기 실패: iCloud 원본은 launchd에서 차단, 로컬 사본도 없음 — install_launchd.sh를 대화형으로 실행")
 API = "https://business-api.tiktok.com/open_api/v1.3/report/integrated/get/"
 BASE_METRICS = ["spend", "impressions", "clicks", "conversion", "complete_payment", "total_complete_payment_rate", "currency"]
 
@@ -42,7 +67,7 @@ def log(msg):
 
 # ── TikTok ──────────────────────────────────────────────────────────────
 def tt_report(level, dim, start, end, extra_metrics):
-    tok = TOKEN_PATH.read_text().strip()
+    tok = read_token()
     rows, page = [], 1
     while True:
         params = {"advertiser_id": ADVERTISER, "report_type": "BASIC", "data_level": level,

@@ -5,14 +5,17 @@
 # 이 스크립트가 tiktok_to_bigquery.py를 런타임으로 복사하고 새 plist 2개를 등록한다. 기존 plist는 건드리지 않는다.
 #   kr.egnis.tiktok-daily     04:45·06:20 — 최근 7일 확정 재적재(marts 04:30·bq_daily_all 06:00 재생성 직후)
 #   kr.egnis.tiktok-snapshot  30분 간격   — 오늘 누적(광고주 1회 호출)
-# 토큰: ~/.config/egnis_rf/tiktok_access_token (600). 값은 출력하지 않는다.
+# 토큰: 정본 iCloud _secrets/tiktok_access_token. launchd는 iCloud를 못 읽어(TCC) 로컬 사본을 쓴다 — 설치 때 원본으로 갱신. 값은 출력하지 않는다.
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 RT="$HOME/Library/Application Support/Egnis_RF/tiktok-loader"
 LA="$HOME/Library/LaunchAgents"
 mkdir -p "$RT/logs"
 install -m 644 "$SRC/tiktok_to_bigquery.py" "$RT/tiktok_to_bigquery.py"
-[ -s "$HOME/.config/egnis_rf/tiktok_access_token" ] || { echo "토큰 없음: ~/.config/egnis_rf/tiktok_access_token" >&2; exit 1; }
+TOK="$HOME/Library/Mobile Documents/com~apple~CloudDocs/_secrets/tiktok_access_token"
+[ -s "$TOK" ] || { echo "토큰 없음: iCloud _secrets/tiktok_access_token" >&2; exit 1; }
+# launchd는 iCloud를 못 읽으므로(TCC) 대화형 설치 시점에 로컬 사본을 원본으로 갱신한다. 토큰 교체 후엔 이 스크립트를 다시 실행.
+install -m 600 "$TOK" "$HOME/.config/egnis_rf/tiktok_access_token"
 
 plist() {  # label, mode, schedule-xml
   cat > "$LA/$1.plist" <<EOF
